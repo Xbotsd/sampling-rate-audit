@@ -100,7 +100,7 @@ def test_a_known_pair_cancels(game):
     out = interactions(game)
     pairs = {tuple(r["pair"]): r for r in out["pairs"]}
     assert pairs[("segment", "feature")]["interaction"] < 0
-    assert pairs[("segment", "feature")]["reading"] == "cancels"
+    assert pairs[("segment", "feature")]["reading"] == "subadditive"
 
 
 def test_a_known_pair_reinforces(game):
@@ -108,7 +108,7 @@ def test_a_known_pair_reinforces(game):
     out = interactions(game)
     pairs = {tuple(r["pair"]): r for r in out["pairs"]}
     assert pairs[("anti_alias", "resample")]["interaction"] > 0
-    assert pairs[("anti_alias", "resample")]["reading"] == "reinforces"
+    assert pairs[("anti_alias", "resample")]["reading"] == "superadditive"
 
 
 def test_interaction_formula_matches_its_definition(game):
@@ -140,35 +140,60 @@ def test_repairing_the_metadata_bug_helps(game):
 
 # ---------------------------------------------------------------------- the guard
 def test_commit_gate_catches_edited_weights(tmp_path, game):
-    guard = TopologicalGuard(root=str(tmp_path))
+    guard = TopologicalGuard(root=str(tmp_path), waiver_enabled=True)
     shap = exact_shapley(game)["shapley"]
+    original = dict(shap)
     guard.register_weights(shap)
-    edited = dict(shap)
-    edited["feature"] = 0.0
-    with pytest.raises(DeadlockTriggered) as exc:
-        guard.check_commit(target="pipeline.bin", weights=edited)
+    with pytest.raises(DeadlockTriggered, match="weights changed") as exc:
+        guard.check_commit(target="pipeline.bin", weights=dict(shap, feature=0.0),
+                           allow_waiver=True, waiver_phrase=LIABILITY_PHRASE)
     assert exc.value.exit_code == 3
-    assert "weights changed" in exc.value.reason
+    assert guard.frozen and not guard.weights_digest and not guard._weights
+    assert shap == original  # caller's data is never erased
+    with pytest.raises(DeadlockTriggered, match="frozen"):
+        guard.register_weights(shap)
+    with pytest.raises(DeadlockTriggered, match="frozen"):
+        guard.check_commit(target="pipeline.bin", weights=shap,
+                           allow_waiver=True, waiver_phrase=LIABILITY_PHRASE)
 
 
-def test_commit_gate_passes_unchanged_weights(tmp_path, game):
+def test_unregistered_commit_refused_even_with_waiver(tmp_path):
+    guard = TopologicalGuard(root=str(tmp_path), waiver_enabled=True)
+    with pytest.raises(DeadlockTriggered, match="no registered"):
+        guard.check_commit(target="x", weights={}, allow_waiver=True, waiver_phrase=LIABILITY_PHRASE)
+    assert guard.frozen
+
+
+def test_reregistration_cannot_replace_snapshot(tmp_path):
     guard = TopologicalGuard(root=str(tmp_path))
-    shap = exact_shapley(game)["shapley"]
-    guard.register_weights(shap)
-    out = guard.check_commit(target="pipeline.bin", weights=shap)
-    assert out["waived"] is False
+    guard.register_weights({"A": -1})
+    with pytest.raises(DeadlockTriggered, match="already registered"):
+        guard.register_weights({"A": 42})
+    assert guard.frozen
 
 
-def test_liability_waiver_requires_the_exact_phrase(tmp_path, game):
-    guard = TopologicalGuard(root=str(tmp_path))
-    shap = exact_shapley(game)["shapley"]
-    guard.register_weights(shap)
+@pytest.mark.parametrize("enabled,requested,phrase", [
+    (False, True, LIABILITY_PHRASE), (True, False, LIABILITY_PHRASE),
+    (True, True, " " + LIABILITY_PHRASE), (True, True, "yes"),
+])
+def test_waiver_policy_and_exact_phrase(tmp_path, enabled, requested, phrase):
+    guard = TopologicalGuard(root=str(tmp_path), waiver_enabled=enabled)
+    guard.register_weights({"A": 1})
+    with pytest.raises(DeadlockTriggered, match="not authorized"):
+        guard.check_commit(target="x", weights={"A": 1}, allow_waiver=requested, waiver_phrase=phrase)
+    assert guard.frozen
+
+
+def test_waiver_only_authorizes_one_preflight(tmp_path):
+    target = tmp_path / "pipeline.bin"
+    guard = TopologicalGuard(root=str(tmp_path), waiver_enabled=True)
+    guard.register_weights({"A": -1.0})
+    out = guard.check_commit(target=str(target), weights={"A": -1.0},
+                             allow_waiver=True, waiver_phrase=LIABILITY_PHRASE)
+    assert out["authorized"] and out["waived"] and not out["committed"]
+    assert not target.exists()
     with pytest.raises(DeadlockTriggered):
-        guard.check_commit(target="x", weights=shap, allow_waiver=True,
-                           waiver_phrase="i accept")
-    out = guard.check_commit(target="x", weights=shap, allow_waiver=True,
-                             waiver_phrase=LIABILITY_PHRASE)
-    assert out["waived"] is True
+        guard.check_commit(target=str(target), weights={"A": -1.0})
 
 
 def test_the_trace_records_the_tamper(tmp_path, game):

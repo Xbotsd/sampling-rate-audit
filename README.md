@@ -206,9 +206,9 @@ Two things the demo shows that a single-node audit cannot:
 * **each node passes, the pair fails.** Bypassing the anti-alias filter and decimating instead of
   resampling are both individually harmless — the correct stage downstream compensates. Together
   they alias, and the interaction index is `+0.07`.
-* **two wrongs partially cancel.** The shortened window and the stale rate metadata oppose each
-  other; `I = −0.12`. Shapley still gives the window a positive share, which is why the
-  counterfactual is reported beside it: a share is not a cause.
+* **the two losses are subadditive.** For the shortened window and stale rate metadata, `I = −0.12` in this sample. This does not identify opposite signed errors or intent. At tolerance `1e-6`, two of the four single-node checks pass, not all four.
+
+Run `python examples/pipeline_demo.py` for the chain and a separate fork/join exercise. `SignalDAG` takes explicit parent lists and averages aligned branches; mismatched rates or lengths are rejected. `teaching_graph(gain_error=0.5)` constructs an exercise with known opposite channel gains. `ProbeSession` bills a virtual credit only for a new measurement. The guard invalidates its own snapshot on refusal and performs no physical write. Figures and deterministic numeric outputs are emitted under `examples/out/`; timestamps are not replay invariants.
 
 One correction to the specification: mutual information cannot detect a "suspicious negative
 correlation", because MI is non-negative and sign-blind. The detector is a signed interaction

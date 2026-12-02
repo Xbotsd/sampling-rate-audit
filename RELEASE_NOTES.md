@@ -16,8 +16,7 @@ passes while the chain is wrong.
   shell refuses to attribute more nodes than it can afford exactly.
 
 On the demo: two of four nodes show a deficit of exactly zero when checked alone, the pair shows
-+0.07, and the whole chain is off by 122 %. A single-node audit calls three of four nodes
-compliant.
++0.07, and the whole chain is off by 122 %. At a tolerance of 1e-6, two of four nodes pass.
 
 One correction to the specification: mutual information cannot detect "suspicious negative
 correlation", because MI is non-negative and sign-blind. The detector is a signed interaction

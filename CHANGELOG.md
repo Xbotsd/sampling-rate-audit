@@ -43,7 +43,7 @@ single-node check passes while the chain is wrong.
 
 The demo's numbers are the argument: two of the four nodes show a deficit of exactly zero when
 checked alone, the pair shows +0.07 (each harmless, together harmful), and the chain as a whole
-is off by 122 %. A single-node audit reports "compliant" for three of four nodes.
+is off by 122 %. Two of four nodes pass at the stated single-node tolerance of 1e-6.
 
 Mutual information was specified as the cancelling-pair detector. It cannot do that job: MI is
 non-negative and sign-blind, so it cannot distinguish cancellation from reinforcement. The

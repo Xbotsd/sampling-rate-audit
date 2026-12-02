@@ -172,9 +172,10 @@ def sign_risk_agreement(path: str, surrogate: Surrogate, threshold: float,
     not pretend to be one.
     """
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    from leakage_audit import __version__
     body = {
         "kind": "prediction-distortion-risk-agreement",
-        "sra_version": "3.1.1",
+        "sra_version": __version__,
         "feature": surrogate.feature,
         "pilot_points": surrogate.n_pilot,
         "pilot_ratios": [float(r) for r in surrogate.ratios],

@@ -260,7 +260,8 @@ def test_bug_report_is_reproducible(tmp_path):
     assert replay_matches(path, report) is True
     body = json.load(open(path, encoding="utf-8"))
     assert body["seed"] == 42
-    assert body["sra_version"] == "3.1.1"
+    from sra_opt import __version__
+    assert body["sra_version"] == __version__
 
 
 def test_bug_report_detects_a_changed_result(tmp_path):

@@ -1,41 +1,9 @@
-"""Attribution over the pipeline: Shapley, counterfactuals, and the pairs that cancel.
-
-The question V4 exists for is not "how much does the grid matter" but "which node in the chain
-is responsible, and would fixing it help". Those are different questions, and the second one is
-the one a user acts on. This module answers both, and keeps them apart:
-
-* **Shapley values** allocate the end-to-end deficit across the stages that were degraded. The
-  value function is ``v(S) = deficit when exactly the stages in S are degraded``, so the game is
-  well defined and the allocation has the usual efficiency property: the Shapley values sum to
-  the full degradation deficit. That is what makes "node A carries 70 %" a meaningful sentence.
-
-  It is also why the sentence can mislead. Shapley is a *marginal* allocation over coalitions,
-  not a causal effect. A node can carry a large share precisely because it is paired with a
-  partner that hides its damage — which is the case the design calls attribution tyranny.
-
-* **Counterfactuals** answer the actionable question: with everything else held at its real
-  setting, does ``do(node = correct)`` change the end-to-end deficit? If a node carries 70 % of
-  the allocation but its repair moves nothing, the allocation is describing a cancellation, not
-  a cause.
-
-* **Interaction indices** find the cancelling pairs. For nodes *i*, *j*,
-
-      I_ij = v({i,j}) - v({i}) - v({j}) + v({})
-
-  is negative exactly when the two together do less damage than the sum of their separate
-  damages — "rob a wall to patch another". This is the detection the design asks for, and it is
-  not mutual information: MI is non-negative, symmetric in a way that discards sign, and cannot
-  distinguish cancellation from reinforcement. A signed interaction is what the question needs.
-
-Cost: exact Shapley needs ``2**n`` evaluations. At four or five stages that is nothing; at
-twelve it is 4096 runs and at twenty it is a million. :func:`surrogate_attribution` therefore
-samples a subset of coalitions, fits a surrogate, ranks the nodes, and spends the remaining
-budget verifying the ones it flagged — the same predict-then-verify trade as the grid search.
-"""
+"""Coalitional allocation, conditional repair, and interaction on an explicit loss scale."""
 from __future__ import annotations
 
 import itertools
 import math
+import random
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -138,68 +106,6 @@ def exact_shapley(game: DeficitGame, nodes: list[str] | None = None,
     }
 
 
-# ---------------------------------------------------------------------- surrogate path
-def surrogate_attribution(game: DeficitGame, nodes: list[str] | None = None,
-                          n_samples: int = 24, verify_top: int = 3,
-                          seed: int = 0) -> dict:
-    """Sample coalitions, fit a surrogate, then verify the nodes it ranks highest.
-
-    The surrogate never decides alone: the top ``verify_top`` nodes are re-evaluated exactly,
-    and the report says which numbers were predicted and which were paid for.
-    """
-    nodes = nodes or game.pipeline.names
-    n = len(nodes)
-    rng = np.random.default_rng(seed)
-    samples: dict[frozenset, float] = {}
-    full = frozenset(nodes)
-    empty = frozenset()
-    for key in (empty, full, frozenset([nodes[0]]) if n else empty):
-        samples[key] = game.value(key)
-    while len(samples) < min(n_samples, 2 ** n):
-        r = int(rng.integers(1, max(n, 2)))
-        subset = frozenset(nodes[i] for i in rng.choice(n, size=min(r, n), replace=False))
-        samples[subset] = game.value(subset)
-
-    keys = list(samples)
-    X = np.array([[1.0 if name in k else 0.0 for name in nodes] for k in keys])
-    y = np.array([samples[k] for k in keys])
-
-    if _HAVE_SKLEARN and len(keys) >= 8:
-        model = RandomForestRegressor(n_estimators=120, random_state=seed).fit(X, y)
-        predict = lambda M: model.predict(M)  # noqa: E731
-        kind = "random forest"
-    else:
-        # with too few samples to fit anything, fall back to a main-effects linear model
-        coef, *_ = np.linalg.lstsq(np.column_stack([X, np.ones(len(X))]), y, rcond=None)
-        predict = lambda M: np.column_stack([M, np.ones(len(M))]) @ coef  # noqa: E731
-        kind = "main-effects linear"
-
-    # rank nodes by the surrogate's leave-one-out style effect: full minus "all but i"
-    effects = {}
-    for i, name in enumerate(nodes):
-        without = np.array([[0.0 if j == i else 1.0 for j in range(n)]])
-        effects[name] = float(predict(np.ones((1, n)))[0] - predict(without)[0])
-
-    verified = {}
-    for name in sorted(effects, key=lambda k: -abs(effects[k]))[:verify_top]:
-        without = frozenset(n for n in nodes if n != name)
-        verified[name] = {"predicted_effect": round(effects[name], 6),
-                         "measured_effect": round(game.value(full) - game.value(without), 6)}
-    for rec in verified.values():
-        rec["error"] = round(abs(rec["measured_effect"] - rec["predicted_effect"]), 6)
-
-    return {
-        "method": "surrogate attribution (%s)" % kind,
-        "samples": len(samples),
-        "coalitions_possible": 2 ** n,
-        "predicted_effects": {k: round(v, 6) for k, v in effects.items()},
-        "verified": verified,
-        "calls": game.calls,
-        "note": "effects are the surrogate's full-minus-without difference; the top nodes were "
-                "re-measured, the rest are predictions",
-    }
-
-
 # ---------------------------------------------------------------------- counterfactuals
 def counterfactuals(game: DeficitGame, nodes: list[str] | None = None) -> dict:
     """``do(node = correct)`` with everything else at its real (fully degraded) setting."""
@@ -222,12 +128,12 @@ def counterfactuals(game: DeficitGame, nodes: list[str] | None = None) -> dict:
                           else "repairing it changes nothing" if abs(rec["absolute_change"]) <= 1e-6
                           else "repairing it makes the deficit worse")
     return {"full_deficit": round(base, 6), "per_node": out,
-            "note": "a large Shapley share with a zero effect here is a cancellation, not a cause"}
+            "note": "repair effects are conditional on all other nodes being degraded; they are not Shapley allocations"}
 
 
 # ---------------------------------------------------------------------- interactions
 def interactions(game: DeficitGame, nodes: list[str] | None = None) -> dict:
-    """Signed pairwise interaction indices; negative means the pair cancels."""
+    """Deviation from additivity with all other nodes correct, on this loss scale."""
     nodes = nodes or game.pipeline.names
     single = {nm: game.value(frozenset([nm])) for nm in nodes}
     pair = {}
@@ -240,43 +146,167 @@ def interactions(game: DeficitGame, nodes: list[str] | None = None) -> dict:
         rows.append({"pair": [a, b], "interaction": round(idx, 6),
                      "v_pair": round(vab, 6),
                      "v_a": round(single[a], 6), "v_b": round(single[b], 6),
-                     "reading": "cancels" if idx < -1e-6 else
-                                "reinforces" if idx > 1e-6 else "independent"})
+                     "reading": "subadditive" if idx < -1e-6 else
+                                "superadditive" if idx > 1e-6 else "additive-within-tolerance"})
     rows.sort(key=lambda r: r["interaction"])
     return {
         "pairs": rows,
-        "cancelling": [r["pair"] for r in rows if r["interaction"] < -1e-6],
-        "note": "I_ij = v(ij) - v(i) - v(j) + v(); mutual information cannot produce this sign, "
-                "which is why the detector is an interaction index and not an MI estimate",
+        "subadditive_pairs": [r["pair"] for r in rows if r["reading"] == "subadditive"],
+        "cancelling": [r["pair"] for r in rows if r["reading"] == "subadditive"],
+        "note": "I_ij is relative to an all-correct background. Negative means subadditive loss, "
+                "not opposing signed errors, malicious intent or mutual information. cancelling is a legacy alias.",
     }
 
 
-# ---------------------------------------------------------------------- the whole report
-def attribute(game: DeficitGame, exact_below: int = 6, n_samples: int = 24,
-              seed: int = 0) -> dict:
-    """Shapley (exact or surrogate), counterfactuals and interactions in one report."""
-    nodes = game.pipeline.names
-    if len(nodes) <= exact_below:
-        shap = exact_shapley(game, nodes)
+
+def _count(x, name, minimum=0):
+    if isinstance(x, bool) or not isinstance(x, (int, np.integer)) or x < minimum:
+        raise ValueError(f"{name} must be an integer >= {minimum}")
+    return int(x)
+
+
+def _sample_masks(n, count, seed):
+    """Floyd sampling: exactly count distinct masks; no exponential enumeration or retry loop."""
+    full = (1 << n) - 1
+    rng = random.Random(seed)
+    sampled = set()
+    for j in range(full - 1 - (count - 2), full - 1):
+        k = rng.randrange(j + 1)
+        sampled.add(j if k in sampled else k)
+    return [0, full] + [i + 1 for i in sorted(sampled)]
+
+
+def surrogate_attribution(game: DeficitGame, nodes=None, n_samples=24, verify_top=3,
+                          seed=0, *, permutations=64, budget_units=None, reserve_hidden=False):
+    """Permutation Shapley on a fitted coalition game; targeted measurements verify *repair*.
+
+    A budget unit is one distinct requested coalition, not a record, CPU second or a
+    held-out accuracy estimate. DeficitGame may additionally evaluate the common reference.
+    An optional floor(15% of budget) goes exclusively to low-|share| nodes. Empirical
+    verification can reuse training coalitions and is labelled accordingly.
+    """
+    nodes = list(game.pipeline.names if nodes is None else nodes)
+    n = len(nodes)
+    if not n or len(set(nodes)) != n or not set(nodes).issubset(game.pipeline.names):
+        raise ValueError('expected unique known nodes and a nonempty game')
+    n_samples = _count(n_samples, 'n_samples', 2)
+    permutations = _count(permutations, 'permutations', 1)
+    verify_top = min(n, _count(verify_top, 'verify_top'))
+    total = (_count(budget_units, 'budget_units', 2) if budget_units is not None
+             else n_samples + verify_top)
+    reserve = (15 * total // 100) if reserve_hidden else 0
+    main = total - reserve
+    # Preserve room for requested targeted checks before choosing the pilot size.
+    n_fit = min(1 << n, n_samples, max(2, main - verify_top))
+    masks = _sample_masks(n, n_fit, seed)
+    full = masks[1]
+    bits = [1 << i for i in range(n)]
+    def row(mask):
+        return [int(bool(mask & b)) for b in bits]
+    def measure(mask):
+        v = float(game.value(frozenset(nm for b, nm in zip(bits, nodes) if mask & b)))
+        if not np.isfinite(v):
+            raise ValueError('nonfinite coalition loss')
+        return v
+    start = game.calls
+    obs = {m: measure(m) for m in masks}
+    X = np.asarray([row(m) for m in masks], dtype=float)
+    y = np.array(list(obs.values()))
+    if _HAVE_SKLEARN and n_fit >= 8:
+        model = RandomForestRegressor(n_estimators=64, random_state=seed).fit(X, y)
+        predict = model.predict
+        kind = 'random forest'
     else:
-        shap = surrogate_attribution(game, nodes, n_samples=n_samples, seed=seed)
-    cf = counterfactuals(game, nodes)
-    inter = interactions(game, nodes)
+        coef, *_ = np.linalg.lstsq(np.column_stack([X, np.ones(n_fit)]), y, rcond=None)
+        def predict(x):
+            return x @ coef[:-1] + coef[-1]
+        kind = 'linear'
+    # Observed coalitions override model predictions (in particular both endpoints).
+    # One permutation costs n+1 proxy lookups; never form the full coalition powerset.
+    def estimate(path):
+        vals = np.empty(len(path))
+        unknown = []
+        for j, m in enumerate(path):
+            if m in obs:
+                vals[j] = obs[m]
+            else:
+                unknown.append(j)
+        for offset in range(0, len(unknown), 128):
+            batch = unknown[offset:offset + 128]
+            vals[batch] = predict(np.asarray([row(path[j]) for j in batch], dtype=float))
+        return vals
+    rng = np.random.default_rng(seed)
+    phi = np.zeros(n)
+    for _ in range(permutations):
+        order = rng.permutation(n)
+        path = [0]
+        for i in order:
+            path.append(path[-1] | bits[i])
+        phi[order] += np.diff(estimate(path))
+    phi /= permutations
+    without = [full ^ b for b in bits]
+    repairs = obs[full] - estimate(without)
+    ranking = sorted(range(n), key=lambda i: (-abs(phi[i]), i))
+    hidden = sorted(range(n), key=lambda i: (abs(phi[i]), i))[:(3*n+9)//10]
+    measured = dict(obs)
+    def audit(indices, allowance, skip=()):
+        checked = {}
+        spent = 0
+        for i in indices:
+            key = without[i]
+            if nodes[i] in skip:
+                continue
+            if key not in measured:
+                if spent >= allowance:
+                    continue
+                measured[key] = measure(key)
+                spent += 1
+            effect = obs[full] - measured[key]
+            checked[nodes[i]] = {'predicted_effect': float(repairs[i]), 'measured_effect': effect,
+                                 'error': abs(float(repairs[i])-effect), 'used_in_fit': key in obs}
+        return checked, spent
+    verified, extra = audit(ranking[:verify_top], main - n_fit)
+    hidden_checks, hidden_spent = audit(hidden, reserve, verified) if reserve else ({}, 0)
+    return {'method': f'permutation Shapley on measured/predicted game ({kind})',
+            'nodes': nodes, 'full': obs[full], 'empty': obs[0], 'samples': n_fit,
+            'coalitions_possible': full+1, 'permutations': permutations,
+            'shapley': dict(zip(nodes, map(float, phi))),
+            'predicted_effects': dict(zip(nodes, map(float, repairs))),
+            'verified': verified, 'hidden_candidates': [nodes[i] for i in hidden],
+            'hidden_verified': hidden_checks, 'calls': game.calls, 'calls_delta': game.calls-start,
+            'budget': {'units': 'distinct requested coalitions (reference excluded)',
+                       'total': total, 'main_used': n_fit+extra, 'reserved': reserve,
+                       'reserve_used': hidden_spent, 'total_used': len(measured)},
+            'note': 'shapley averages marginal increments of the surrogate game over random orders; '
+                    'verified and predicted_effects describe full-minus-without repair, not Shapley accuracy.'}
 
-    # the finding worth surfacing: a node that carries a big share and repairs to nothing
-    misled = []
-    if "shapley" in shap:
-        for name, share in shap["shapley"].items():
-            rec = cf["per_node"][name]
-            if share > 0.15 * max(shap["full"], 1e-12) and abs(rec["absolute_change"]) <= 1e-6:
-                misled.append({"node": name, "shapley": share,
-                               "repair_effect": rec["absolute_change"]})
-    return {
-        "pipeline": game.pipeline.as_dict(),
-        "ratio": game.ratio,
-        "shapley": shap,
-        "counterfactuals": cf,
-        "interactions": inter,
-        "attribution_tyranny": misled,
-        "calls": game.calls,
-    }
+
+def attribute(game: DeficitGame, exact_below: int = 6, n_samples: int = 24,
+              seed: int = 0, *, verify_top: int = 3, permutations: int = 64,
+              budget_units=None, reserve_hidden=False) -> dict:
+    """Exact small-game audit; bounded surrogate diagnostics for larger games."""
+    nodes = game.pipeline.names
+    n = len(nodes)
+    if n <= exact_below:
+        if budget_units is not None and _count(budget_units, 'budget_units') < (1 << n):
+            raise ValueError('budget insufficient for exact attribution')
+        shap = exact_shapley(game, nodes)
+        cf = counterfactuals(game, nodes)
+        inter = interactions(game, nodes)
+    else:
+        shap = surrogate_attribution(game, nodes, n_samples, verify_top, seed,
+                                     permutations=permutations, budget_units=budget_units,
+                                     reserve_hidden=reserve_hidden)
+        checks = {**shap['verified'], **shap['hidden_verified']}
+        cf = {'full_deficit': shap['full'], 'coverage': 'verified nodes only', 'per_node': {
+            nm: {'absolute_change': -r['measured_effect'], 'deficit_before': shap['full'],
+                 'deficit_after': shap['full']-r['measured_effect']} for nm, r in checks.items()}}
+        inter = {'pairs': [], 'cancelling': [], 'subadditive_pairs': [],
+                 'coverage': 'not measured on budgeted surrogate path'}
+    misled = [{'node': nm, 'shapley': shap['shapley'][nm], 'repair_effect': rec['absolute_change']}
+              for nm, rec in cf['per_node'].items()
+              if shap['shapley'][nm] > 0.15*max(shap['full'], 1e-12)
+              and abs(rec['absolute_change']) <= 1e-6]
+    return {'pipeline': game.pipeline.as_dict(), 'ratio': game.ratio, 'shapley': shap,
+            'counterfactuals': cf, 'interactions': inter, 'attribution_tyranny': misled,
+            'calls': game.calls}

@@ -82,11 +82,15 @@ def get(key: str) -> Profile:
 
 def apply(profile: Profile, game, **kwargs) -> dict:
     """Run attribution under a profile's policy, refusing what that shell may not do."""
-    from .attribution import attribute, exact_shapley
+    from .attribution import attribute
+
+    options = dict(kwargs)
+    if set(options) - {'seed', 'permutations', 'reserve_hidden', 'budget_units'}:
+        raise TypeError('unsupported attribution option')
 
     n = len(game.pipeline.names)
     if n <= profile.exact_below:
-        return {"mode": "exact", "attribution": attribute(game, exact_below=profile.exact_below)}
+        return {"mode": "exact", "attribution": attribute(game, exact_below=profile.exact_below, **options)}
     if not profile.allow_surrogate:
         raise RuntimeError(
             "the %s shell refuses to attribute %d nodes on a surrogate: %d coalitions is "
@@ -94,4 +98,5 @@ def apply(profile: Profile, game, **kwargs) -> dict:
             % (profile.label, n, 2 ** n, n))
     return {"mode": "surrogate",
             "attribution": attribute(game, exact_below=profile.exact_below,
-                                     n_samples=profile.n_samples)}
+                                     n_samples=profile.n_samples, verify_top=profile.verify_top,
+                                     **options)}

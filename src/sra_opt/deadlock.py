@@ -231,69 +231,75 @@ def cli_report(params: dict, report, root: str = ".") -> int:
 LIABILITY_PHRASE = "I_ACCEPT_ALL_LIABILITY"
 
 
-@dataclass
 class TopologicalGuard:
-    """V4's guard: silence during exploration, deadlock at the commit.
+    """Single-run, in-process preflight. No device writer or OS process lock.
 
-    The V2 guard fired on a *value* (a predicted deficit above tolerance) and therefore fired
-    during search, where every second proposal is out of bounds. This one fires on an *action*,
-    because in a multi-node pipeline the dangerous moment is not the guess, it is the write:
-
-    * ``commit`` — writing an attributed result back into the real pipeline. At that point the
-      attribution stops being a hypothesis and starts steering hardware;
-    * ``tamper`` — the Shapley weights being changed between computation and commit, which turns
-      the allocation into whatever the caller wanted it to be.
-
-    Exploration, refinement and re-running are not gated at all. :meth:`waive` exists because a
-    caller may legitimately need to commit a known-risky result; it demands the exact phrase and
-    records that the caller, not the guard, accepted the consequence.
+    A new run registers one non-empty vector of finite signed attribution weights.
+    Any refused commit or second registration invalidates the run. Freezing clears
+    this guard's owned snapshot and digest, not copies held by another component;
+    this is logical invalidation, not secure memory erasure. A waiver only permits
+    one *preflight check* of an intact snapshot for the named target. It never
+    grants hardware permissions, performs I/O to the target, or clears a freeze.
+    The caller must serialize use of an instance; it is not a security boundary.
     """
 
-    root: str = "."
-    guard: DeadlockGuard | None = None
-    weights_digest: str = ""
-    waived: bool = False
+    def __init__(self, root=".", guard=None, *, waiver_enabled=False):
+        self.guard = guard if guard is not None else DeadlockGuard(root=root)
+        self._waiver_enabled = waiver_enabled is True
+        self._weights = {}
+        self._digest = ""
+        self._frozen = False
 
-    def __post_init__(self) -> None:
-        if self.guard is None:
-            # the trace must land where the caller asked, not in the process's cwd
-            self.guard = DeadlockGuard(root=self.root)
+    @property
+    def frozen(self):
+        return self._frozen
+
+    @property
+    def weights_digest(self):
+        return self._digest
+
+    def _active(self):
+        if self._frozen:
+            raise DeadlockTriggered("topology run frozen", {"phase": "frozen"})
+
+    def _deny(self, reason, phase, **detail):
+        self._frozen = True
+        self._weights.clear()
+        self._digest = ""
+        raise self.guard._fire(reason, dict(detail, phase=phase))
+
+    def _snapshot(self, weights):
+        import hashlib
+        if not isinstance(weights, dict) or not weights or not all(
+            isinstance(k, str) and k and type(v) in (float, int)
+            for k, v in weights.items()
+        ):
+            self._deny("invalid attribution weights", "validation")
+        try:
+            values = {k: float(v) for k, v in weights.items()}
+            encoded = json.dumps(values, sort_keys=True, allow_nan=False).encode()
+        except (ValueError, OverflowError):
+            self._deny("non-finite attribution weights", "validation")
+        return values, hashlib.sha256(encoded).hexdigest()
 
     def register_weights(self, weights: dict) -> str:
-        """Record the attribution weights this run computed, so a later edit is visible."""
-        import hashlib
-
-        self.weights_digest = hashlib.sha256(
-            json.dumps(weights, sort_keys=True).encode()).hexdigest()
-        return self.weights_digest
+        self._active()
+        if self._digest:
+            self._deny("weights already registered for this run", "tamper")
+        self._weights, self._digest = self._snapshot(weights)
+        return self._digest
 
     def check_commit(self, *, target: str, weights: dict, allow_waiver: bool = False,
                      waiver_phrase: str = "") -> dict:
-        """Gate the write. Silent when the weights are the ones that were computed."""
-        import hashlib
-
-        current = hashlib.sha256(json.dumps(weights, sort_keys=True).encode()).hexdigest()
-        if self.weights_digest and current != self.weights_digest:
-            raise self.guard._fire("attribution weights changed before commit", {
-                "target": target,
-                "expected": self.weights_digest[:16],
-                "found": current[:16],
-                "phase": "tamper",
-            })
-        if allow_waiver and self.guard is not None:
-            if waiver_phrase.strip() != LIABILITY_PHRASE:
-                raise self.guard._fire("liability waiver not confirmed", {
-                    "target": target, "phase": "commit",
-                    "required_phrase": LIABILITY_PHRASE,
-                    "got": waiver_phrase.strip()[:40],
-                })
-            self.waived = True
-            return {"committed": True, "waived": True, "target": target}
-        return {"committed": False, "waived": False, "target": target,
-                "reason": "commit gate is advisory in this build; call waive() to write"}
-
-    def waive(self, phrase: str) -> dict:
-        if phrase.strip() != LIABILITY_PHRASE:
-            raise ValueError("exact phrase required: %s" % LIABILITY_PHRASE)
-        self.waived = True
-        return {"waived": True, "phrase": LIABILITY_PHRASE}
+        self._active()
+        if not self._digest:
+            self._deny("no registered attribution weights", "commit")
+        if not isinstance(target, str) or not target.strip():
+            self._deny("missing commit target", "commit")
+        _, current = self._snapshot(weights)
+        if current != self._digest:
+            self._deny("attribution weights changed before commit", "tamper", target=target)
+        if not (self._waiver_enabled and allow_waiver is True and waiver_phrase == LIABILITY_PHRASE):
+            self._deny("physical commit not authorized", "commit", target=target)
+        return {"authorized": True, "waived": True, "committed": False, "target": target,
+                "weights_digest": current, "scope": "preflight only; no target write performed"}

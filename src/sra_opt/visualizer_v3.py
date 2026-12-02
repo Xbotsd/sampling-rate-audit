@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import platform
+from leakage_audit import __version__
 from datetime import datetime, timezone
 
 import numpy as np
@@ -176,7 +177,7 @@ def write_bug_report(path: str, report: dict, seed: int, command: str,
     """A reproducible record of one run: seed, config, versions, and how to replay it."""
     body = {
         "kind": "sra-bug-report",
-        "sra_version": "3.1.1",
+        "sra_version": __version__,
         "written_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "seed": int(seed),
         "replay": command,
@@ -200,6 +201,28 @@ def replay_matches(path: str, report: dict) -> bool:
     a = json.dumps(body["report"], sort_keys=True)
     b = json.dumps(report, sort_keys=True)
     return a == b
+
+
+def attribution_waterfall(path, shares, empty, full):
+    """Cumulative signed allocations in relative-deficit units, not log-rate sensitivity."""
+    _require_pil()
+    rows = list(shares.items())
+    levels = np.r_[empty, empty + np.cumsum([v for _, v in rows])]
+    lo, hi = min(0, levels.min(), full), max(0, levels.max(), full)
+    pos = lambda v: int(175 + (v-lo) / max(hi-lo, 1e-12) * 480)
+    img = Image.new('RGB', (800, 112 + 37 * len(rows)), BG)
+    d = ImageDraw.Draw(img)
+    d.text((16, 14), 'Shapley allocation | cumulative relative deficit', font=_font(18), fill=INK)
+    for i, (name, value) in enumerate(rows):
+        y = 54 + i * 37
+        a, b = pos(levels[i]), pos(levels[i+1])
+        d.rectangle((min(a,b), y, max(a,b), y+21), fill=(182,61,46) if value>=0 else (48,104,186))
+        d.text((16,y), name, font=_font(14), fill=INK)
+        d.text((680,y), '%+.5f' % value, font=_font(14), fill=INK)
+    d.text((16,img.height-36), 'Baseline %.5f   |   total %.5f   |   shares are not repair effects' % (empty,full), font=_font(14), fill=INK)
+    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+    img.save(path)
+    return path
 
 
 def signed_matrix(path: str, rows: list[str], cols: list[str], matrix: np.ndarray,
