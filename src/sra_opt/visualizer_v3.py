@@ -200,3 +200,61 @@ def replay_matches(path: str, report: dict) -> bool:
     a = json.dumps(body["report"], sort_keys=True)
     b = json.dumps(report, sort_keys=True)
     return a == b
+
+
+def signed_matrix(path: str, rows: list[str], cols: list[str], matrix: np.ndarray,
+                  title: str = "Interaction matrix: red reinforces, blue cancels",
+                  low_label: str = "cancels", high_label: str = "reinforces") -> str:
+    """A symmetric matrix around zero: white is additive, blue subtracts, red adds.
+
+    Used for pairwise interaction indices, where the sign is the finding. A sequential ramp
+    would hide the sign, which is the only thing worth seeing.
+    """
+    _require_pil()
+    m, n = matrix.shape
+    cw = max(78, int(560 / max(n, 1)))
+    ch = 34
+    left, top, right, bottom = 170, 74, 40, 92
+    W = left + n * cw + right
+    H = top + m * ch + bottom
+    img = Image.new("RGB", (W, H), BG)
+    d = ImageDraw.Draw(img)
+    f_title, f_lab, f_small = _font(16), _font(13), _font(11)
+    d.text((left, 22), title, font=f_title, fill=INK)
+
+    finite = matrix[np.isfinite(matrix)]
+    span = float(np.max(np.abs(finite))) if finite.size else 1.0
+    span = max(span, 1e-9)
+
+    for i in range(m):
+        y = top + i * ch
+        d.text((16, y + ch / 2 - 7), rows[i], font=f_lab, fill=INK)
+        for j in range(n):
+            x = left + j * cw
+            v = matrix[i, j]
+            if not np.isfinite(v):
+                d.rectangle([x, y, x + cw - 3, y + ch - 3], fill=(242, 242, 244))
+                d.text((x + 8, y + ch / 2 - 6), "-", font=f_small, fill=MUTED)
+                continue
+            t = 0.5 + 0.5 * float(np.clip(v / span, -1.0, 1.0))
+            d.rectangle([x, y, x + cw - 3, y + ch - 3], fill=_colour(t))
+            txt = "0" if abs(v) < 5e-7 else "%+.2f" % v
+            dark = t < 0.28 or t > 0.78
+            d.text((x + 8, y + ch / 2 - 6), txt, font=f_small,
+                   fill=(255, 255, 255) if dark else INK)
+
+    for j, c in enumerate(cols):
+        x = left + j * cw + cw / 2
+        d.text((x - len(c) * 3, top + m * ch + 8), c, font=f_small, fill=MUTED)
+
+    bar_x, bar_y, bar_w, bar_h = left, H - 32, n * cw - 3, 10
+    for k in range(bar_w):
+        d.line([(bar_x + k, bar_y), (bar_x + k, bar_y + bar_h)],
+               fill=_colour(k / max(bar_w - 1, 1)))
+    d.text((bar_x, bar_y - 16), "%s  (-%.2f)" % (low_label, span), font=f_small, fill=MUTED)
+    d.text((bar_x + bar_w - 78, bar_y - 16), "%s (+%.2f)" % (high_label, span),
+           font=f_small, fill=MUTED)
+
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    img.save(path)
+    return path

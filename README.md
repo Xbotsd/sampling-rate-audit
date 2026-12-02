@@ -1,8 +1,8 @@
 # sampling-rate-audit
 
 > [!WARNING]
-> **Version 3.1 adds an optional search layer. It does not turn a prediction
-> into a measurement.**
+> **Version 4.0 attributes the deficit across the acquisition chain. It does not
+> turn a prediction into a measurement.**
 >
 > - **2.1.2 added a fitted decay curve and an optional strict mode. Neither
 >   turns an extrapolation into a measurement.**
@@ -170,6 +170,49 @@ Two results from the demo, because they are not what the design expected:
 The optimiser inherits every limitation of the audit: it measures the digital-grid component
 only, its anchor is an interpolation rather than continuous-time truth, and a certificate says
 `measured` only when the ratio behind it was actually paid for.
+
+## Pipeline attribution (4.0)
+
+V3 measures one node: the grid. A real acquisition chain has several, and a check on any one of
+them can pass while the chain is wrong. V4 attributes the end-to-end deficit across the chain.
+
+```python
+from sra_opt.pipeline import standard_pipeline, RecordSet
+from sra_opt.attribution import DeficitGame, exact_shapley, counterfactuals, interactions
+
+records  = RecordSet(n_records=4, seed=1)
+pipeline = standard_pipeline("zcr_per_second", band=20.0, seconds=10.0)
+game     = DeficitGame(pipeline, records, ratio=2.5)
+
+singles = {n: game.value(frozenset([n])) for n in pipeline.names}
+# anti_alias 0.0000   resample 0.0000   segment 0.0866   feature 1.0000
+# the chain as a whole:
+game.value(frozenset(pipeline.names))       # 1.2253
+```
+
+| module | question it answers |
+|---|---|
+| `sra_opt.pipeline` | which stages exist, and what "degraded" means for each |
+| `sra_opt.attribution.DeficitGame` | `v(S)`, the deficit from degrading exactly `S`, against the correct pipeline at the same grid |
+| `exact_shapley` | how the deficit allocates across stages, with the efficiency property |
+| `counterfactuals` | whether `do(node = correct)` actually helps — the question a caller can act on |
+| `interactions` | `I_ij = v(ij) − v(i) − v(j) + v(0)` — the signed detector for cancelling pairs |
+| `surrogate_attribution` | the same, when `2**n` is too many; the top nodes are re-measured |
+| `profiles` | Alpha / Beta / Super-Gamma / Regular-Gamma as presets over one kernel |
+| `TopologicalGuard` | deadlock at the commit, not during exploration |
+
+Two things the demo shows that a single-node audit cannot:
+
+* **each node passes, the pair fails.** Bypassing the anti-alias filter and decimating instead of
+  resampling are both individually harmless — the correct stage downstream compensates. Together
+  they alias, and the interaction index is `+0.07`.
+* **two wrongs partially cancel.** The shortened window and the stale rate metadata oppose each
+  other; `I = −0.12`. Shapley still gives the window a positive share, which is why the
+  counterfactual is reported beside it: a share is not a cause.
+
+One correction to the specification: mutual information cannot detect a "suspicious negative
+correlation", because MI is non-negative and sign-blind. The detector is a signed interaction
+index, and the module says so.
 
 ## Invariance agent (new)
 

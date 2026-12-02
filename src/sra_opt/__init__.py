@@ -5,7 +5,7 @@ package adds the search, arbitration and audit-trail layers on top of it.
 """
 from __future__ import annotations
 
-__version__ = "3.1.1"
+__version__ = "4.0.0"
 
 from .oracle import Oracle, feature_menu  # noqa: E402,F401
 from .grid import CostModel, GridPlan, candidates, required_ratio  # noqa: E402,F401

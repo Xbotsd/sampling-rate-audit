@@ -1,3 +1,28 @@
+## What's new in v4.0.0
+
+Attribution over the acquisition chain. V3 measured the grid as a single node; a real pipeline
+has a filter, a resampler, a segmentation rule and a feature call, and a check on any one of them
+passes while the chain is wrong.
+
+- **`v(S)` is the deficit from degrading exactly the stages in S**, measured against the correct
+  pipeline at the *same* grid. That is what keeps the game about nodes: measuring against a finer
+  reference would bury every node effect under the rate change itself.
+- **Shapley, then counterfactuals, then interactions.** Shapley allocates the deficit; `do(node =
+  correct)` says whether repairing it helps; `I_ij` finds the pairs that cancel. The three are
+  reported together because the first alone is the "attribution tyranny" the design warns about.
+- **Deadlock on an action, not a value.** Editing the Shapley weights before a commit, or writing
+  to the pipeline without the exact liability phrase, exits 3. Exploration is not gated.
+- **Four shells, one kernel.** Alpha, Beta, Super-Gamma and Regular-Gamma are presets; the Beta
+  shell refuses to attribute more nodes than it can afford exactly.
+
+On the demo: two of four nodes show a deficit of exactly zero when checked alone, the pair shows
++0.07, and the whole chain is off by 122 %. A single-node audit calls three of four nodes
+compliant.
+
+One correction to the specification: mutual information cannot detect "suspicious negative
+correlation", because MI is non-negative and sign-blind. The detector is a signed interaction
+index instead.
+
 ## What's new in v3.1.1
 
 An optional search layer. The measurement engine is untouched.

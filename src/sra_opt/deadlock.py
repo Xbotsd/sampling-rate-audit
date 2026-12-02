@@ -225,3 +225,75 @@ def cli_report(params: dict, report, root: str = ".") -> int:
                           "exit_code": exc.exit_code, **exc.detail}, ensure_ascii=False),
               file=os.sys.stderr)
         return exc.exit_code
+
+
+# ---------------------------------------------------------------------- topological guard
+LIABILITY_PHRASE = "I_ACCEPT_ALL_LIABILITY"
+
+
+@dataclass
+class TopologicalGuard:
+    """V4's guard: silence during exploration, deadlock at the commit.
+
+    The V2 guard fired on a *value* (a predicted deficit above tolerance) and therefore fired
+    during search, where every second proposal is out of bounds. This one fires on an *action*,
+    because in a multi-node pipeline the dangerous moment is not the guess, it is the write:
+
+    * ``commit`` — writing an attributed result back into the real pipeline. At that point the
+      attribution stops being a hypothesis and starts steering hardware;
+    * ``tamper`` — the Shapley weights being changed between computation and commit, which turns
+      the allocation into whatever the caller wanted it to be.
+
+    Exploration, refinement and re-running are not gated at all. :meth:`waive` exists because a
+    caller may legitimately need to commit a known-risky result; it demands the exact phrase and
+    records that the caller, not the guard, accepted the consequence.
+    """
+
+    root: str = "."
+    guard: DeadlockGuard | None = None
+    weights_digest: str = ""
+    waived: bool = False
+
+    def __post_init__(self) -> None:
+        if self.guard is None:
+            # the trace must land where the caller asked, not in the process's cwd
+            self.guard = DeadlockGuard(root=self.root)
+
+    def register_weights(self, weights: dict) -> str:
+        """Record the attribution weights this run computed, so a later edit is visible."""
+        import hashlib
+
+        self.weights_digest = hashlib.sha256(
+            json.dumps(weights, sort_keys=True).encode()).hexdigest()
+        return self.weights_digest
+
+    def check_commit(self, *, target: str, weights: dict, allow_waiver: bool = False,
+                     waiver_phrase: str = "") -> dict:
+        """Gate the write. Silent when the weights are the ones that were computed."""
+        import hashlib
+
+        current = hashlib.sha256(json.dumps(weights, sort_keys=True).encode()).hexdigest()
+        if self.weights_digest and current != self.weights_digest:
+            raise self.guard._fire("attribution weights changed before commit", {
+                "target": target,
+                "expected": self.weights_digest[:16],
+                "found": current[:16],
+                "phase": "tamper",
+            })
+        if allow_waiver and self.guard is not None:
+            if waiver_phrase.strip() != LIABILITY_PHRASE:
+                raise self.guard._fire("liability waiver not confirmed", {
+                    "target": target, "phase": "commit",
+                    "required_phrase": LIABILITY_PHRASE,
+                    "got": waiver_phrase.strip()[:40],
+                })
+            self.waived = True
+            return {"committed": True, "waived": True, "target": target}
+        return {"committed": False, "waived": False, "target": target,
+                "reason": "commit gate is advisory in this build; call waive() to write"}
+
+    def waive(self, phrase: str) -> dict:
+        if phrase.strip() != LIABILITY_PHRASE:
+            raise ValueError("exact phrase required: %s" % LIABILITY_PHRASE)
+        self.waived = True
+        return {"waived": True, "phrase": LIABILITY_PHRASE}

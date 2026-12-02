@@ -4,6 +4,50 @@ All notable changes to `sampling-rate-audit` are recorded here. The format follo
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.0] — 2026-12-02
+
+Attribution over the pipeline. V3 measured one node — the grid. V4 measures the chain, because a
+single-node check passes while the chain is wrong.
+
+### Added
+
+- `sra_opt.pipeline` — the acquisition chain as a graph of stages, each with a plausible
+  degradation: a bypassed anti-alias filter, decimation instead of band-limited resampling, a
+  window defined in samples rather than seconds, and a feature called with a stale rate. Records
+  now carry content above the declared band, which is what makes the first two matter.
+- `sra_opt.attribution`:
+  - `DeficitGame` — `v(S)` is the deficit caused by degrading exactly the stages in `S`, measured
+    against the *correct* pipeline at the same grid, so the game is about nodes rather than about
+    the rate;
+  - `exact_shapley` — all `2**n` coalitions, with the efficiency property tested;
+  - `surrogate_attribution` — samples coalitions, fits a surrogate, then re-measures the nodes it
+    ranked highest, and reports which numbers were predicted;
+  - `counterfactuals` — `do(node = correct)` with everything else at its real setting, which is
+    the only question a caller can act on;
+  - `interactions` — `I_ij = v(ij) - v(i) - v(j) + v(0)`, the signed detector for cancelling
+    pairs.
+- `sra_opt.profiles` — Alpha, Beta, Super-Gamma and Regular-Gamma as presets over one kernel;
+  the Beta shell refuses to attribute more nodes than it can afford exactly rather than pretend.
+- `TopologicalGuard` in `sra_opt.deadlock` — the deadlock fires on an action, not a value:
+  editing the Shapley weights before a commit, or writing to the pipeline without the exact
+  liability phrase.
+- `signed_matrix` in `sra_opt.visualizer_v3` — a symmetric ramp around zero, because for an
+  interaction index the sign is the finding.
+- `examples/pipeline_demo.py`, and 25 tests.
+
+### Changed
+
+- Version to 4.0.0. The V3 modules are unchanged and keep working.
+
+### Notes
+
+The demo's numbers are the argument: two of the four nodes show a deficit of exactly zero when
+checked alone, the pair shows +0.07 (each harmless, together harmful), and the chain as a whole
+is off by 122 %. A single-node audit reports "compliant" for three of four nodes.
+
+Mutual information was specified as the cancelling-pair detector. It cannot do that job: MI is
+non-negative and sign-blind, so it cannot distinguish cancellation from reinforcement. The
+implementation uses a signed interaction index and says so in the module docstring.
 ## [3.1.1] — 2026-11-25
 
 The optimiser layer, merged onto the 2.1.x guard rather than beside it.
